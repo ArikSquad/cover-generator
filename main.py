@@ -12,7 +12,7 @@ from typing import Final
 import requests
 from bs4 import BeautifulSoup
 from bs4.element import Tag
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from requests import Session
 
 WIDTH: Final = 1584
@@ -37,18 +37,20 @@ type Rgb = tuple[int, int, int]
 type Rgba = tuple[int, int, int, int]
 type Font = ImageFont.ImageFont | ImageFont.FreeTypeFont
 
-BACKGROUND: Final[Rgba] = (8, 13, 20, 255)
+BACKGROUND: Final[Rgba] = (7, 11, 18, 255)
 TEXT: Final[Rgba] = (238, 246, 255, 255)
 TEXT_ALT: Final[Rgba] = (238, 246, 255, 180)
 MUTED: Final[Rgba] = (146, 169, 193, 255)
-ACCENT: Final[Rgba] = (94, 175, 255, 255)
-SUBTLE_LINE: Final[Rgba] = (255, 255, 255, 18)
+ACCENT: Final[Rgba] = (118, 196, 214, 255)
+SUBTLE_LINE: Final[Rgba] = (143, 211, 190, 14)
+PANEL: Final[Rgba] = (9, 16, 25, 112)
+PANEL_STROKE: Final[Rgba] = (255, 255, 255, 20)
 GRID_LEVELS: Final[tuple[Rgb, Rgb, Rgb, Rgb, Rgb]] = (
-    (26, 36, 50),
-    (32, 78, 112),
-    (40, 113, 160),
-    (59, 153, 214),
-    (114, 209, 255),
+    (24, 33, 45),
+    (33, 82, 91),
+    (45, 119, 119),
+    (75, 157, 146),
+    (143, 211, 190),
 )
 
 MONTHS: Final = (
@@ -205,10 +207,50 @@ def normalize_cells(cells: list[ContributionCell]) -> tuple[list[list[int]], lis
     return grid, month_for_col
 
 
-def draw_background(draw: ImageDraw.ImageDraw) -> None:
-    draw.rectangle((0, 0, WIDTH, HEIGHT), fill=BACKGROUND)
-    draw.rectangle((0, 0, WIDTH, HEIGHT), fill=(10, 18, 29, 255))
-    draw.line((64, 318, WIDTH - 64, 318), fill=SUBTLE_LINE, width=1)
+def blend_rgb(a: Rgb, b: Rgb, t: float) -> Rgb:
+    return (
+        round(a[0] + (b[0] - a[0]) * t),
+        round(a[1] + (b[1] - a[1]) * t),
+        round(a[2] + (b[2] - a[2]) * t),
+    )
+
+
+def draw_background(img: Image.Image) -> None:
+    draw = ImageDraw.Draw(img, "RGBA")
+    top = (8, 12, 20)
+    bottom = (11, 20, 28)
+    for y in range(HEIGHT):
+        draw.line((0, y, WIDTH, y), fill=(*blend_rgb(top, bottom, y / HEIGHT), 255))
+
+    glow = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow, "RGBA")
+    glow_draw.ellipse((-260, -210, 560, 500), fill=(38, 134, 137, 52))
+    glow_draw.ellipse((1000, -260, 1780, 420), fill=(70, 90, 142, 32))
+    glow_draw.ellipse((520, 280, 1260, 640), fill=(60, 141, 123, 18))
+    img.alpha_composite(glow.filter(ImageFilter.GaussianBlur(88)))
+
+    draw = ImageDraw.Draw(img, "RGBA")
+    draw.line((64, 326, WIDTH - 64, 326), fill=SUBTLE_LINE, width=1)
+
+
+def blur_panel(
+    img: Image.Image,
+    bounds: tuple[int, int, int, int],
+    *,
+    radius: int,
+    fill: Rgba,
+    outline: Rgba,
+) -> None:
+    blurred = img.filter(ImageFilter.GaussianBlur(radius))
+    mask = Image.new("L", (WIDTH, HEIGHT), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    mask_draw.rounded_rectangle(bounds, radius=24, fill=255)
+    img.paste(blurred, (0, 0), mask)
+
+    overlay = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    overlay_draw = ImageDraw.Draw(overlay, "RGBA")
+    overlay_draw.rounded_rectangle(bounds, radius=24, fill=fill, outline=outline, width=1)
+    img.alpha_composite(overlay)
 
 
 def month_markers(month_for_col: list[str]) -> list[tuple[int, str]]:
@@ -232,11 +274,11 @@ def draw_graph(
     cols = len(grid[0]) if rows else 0
     cell = 18
     gap = 5
-    month_font = find_font(FONT_REGULAR, 16)
+    month_font = find_font(FONT_REGULAR, 14)
 
     for col, mon in month_markers(month_for_col):
         x = origin_x + col * (cell + gap)
-        draw.text((x, origin_y - 32), mon, font=month_font, fill=MUTED)
+        draw.text((x, origin_y - 30), mon, font=month_font, fill=(160, 180, 198, 190))
 
     for col in range(cols):
         for row in range(rows):
@@ -246,9 +288,23 @@ def draw_graph(
             fill = (*GRID_LEVELS[level], 255)
             draw.rounded_rectangle(
                 (x, y, x + cell, y + cell),
-                radius=5,
+                radius=4,
                 fill=fill,
             )
+
+
+def draw_legend(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    font = find_font(FONT_REGULAR, 14)
+    draw.text((x, y - 1), "Less", font=font, fill=(146, 169, 193, 170))
+    cursor = x + 38
+    for color in GRID_LEVELS:
+        draw.rounded_rectangle(
+            (cursor, y + 2, cursor + 13, y + 15),
+            radius=4,
+            fill=(*color, 255),
+        )
+        cursor += 18
+    draw.text((cursor + 2, y - 1), "More", font=font, fill=(146, 169, 193, 170))
 
 
 def render_cover(
@@ -260,21 +316,36 @@ def render_cover(
     name: str = DEFAULT_USERNAME,
 ) -> Path:
     img = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 255))
-    draw = ImageDraw.Draw(img, "RGBA")
-    draw_background(draw)
+    draw_background(img)
 
-    name_font = find_font(FONT_BOLD, 35)
+    name_font = find_font(FONT_BOLD, 34)
     meta_font = find_font(FONT_REGULAR, 18)
+    label_font = find_font(FONT_SEMIBOLD, 13)
 
-    graph_x = 300
-    graph_y = 128
+    text_panel_bounds = (54, 74, 262, 248)
+    blur_panel(
+        img,
+        text_panel_bounds,
+        radius=18,
+        fill=(10, 20, 29, 96),
+        outline=(255, 255, 255, 15),
+    )
+
+    graph_x = 307
+    graph_y = 120
+    panel_bounds = (300, 78, WIDTH - 58, 306)
+    blur_panel(img, panel_bounds, radius=20, fill=PANEL, outline=PANEL_STROKE)
+    draw = ImageDraw.Draw(img, "RGBA")
     draw_graph(draw, grid, month_for_col, graph_x, graph_y)
+    draw_legend(draw, WIDTH - 245, 283)
 
     total_text = (
         f"{total_contributions:,} contributions" if total_contributions else "GitHub activity"
     )
-    draw.text((72, 96), name, font=name_font, fill=TEXT_ALT)
-    draw.text((72, 142), total_text, font=meta_font, fill=MUTED)
+    draw.rounded_rectangle((72, 98, 130, 101), radius=2, fill=ACCENT)
+    draw.text((72, 113), name, font=name_font, fill=TEXT)
+    draw.text((72, 157), total_text, font=meta_font, fill=(177, 198, 218, 220))
+    draw.text((72, 196), "LAST 12 MONTHS", font=label_font, fill=(203, 221, 235, 170))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     img.convert("RGB").save(output, optimize=True)
